@@ -17,3 +17,8 @@ build/
 
 # Rust
 ingester/target/
+
+# Generated OSM caches and self-hosted power tiles
+.cache/
+web/static/tiles/*.pmtiles
+web/static/tiles/*.pmtiles.stamp

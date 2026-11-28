@@ -11,6 +11,16 @@ let
   dbName = "gb_grid";
   dbUser = "gb_grid";
   appHome = "/var/lib/gb-grid";
+  tilesDir = "/var/lib/gb-grid-tiles";
+  tilesCacheDir = "/var/cache/gb-grid-osm";
+
+  powerTilesBin = pkgs.writeShellApplication {
+    name = "gb-grid-power-tiles";
+    runtimeInputs = with pkgs; [ python3 curl osmium-tool tippecanoe ];
+    text = ''
+      exec python3 ${../tools/tiles/build_power_tiles.py} "$@"
+    '';
+  };
 
   # The Rust ingester (pass via specialArgs `gb-grid-ingest-pkg`) replaces the
   # Python scheduler/ingest side; migrations still run through the Python
@@ -98,6 +108,18 @@ in {
         type = lib.types.bool;
         default = true;
         description = "Open the web UI port in the host firewall.";
+      };
+
+      powerTiles = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Generate self-hosted UK/GB power infrastructure PMTiles from
+            Geofabrik's OSM extract on deploy (and refresh weekly), served at
+            /tiles/power.pmtiles so the map does not hit external tile servers.
+          '';
+        };
       };
     };
   };
@@ -237,11 +259,57 @@ in {
         # The build ships .gz siblings for every asset.
         extraConfig = "gzip_static on;";
         locations."/api/".proxyPass = "http://unix:/run/postgrest/postgrest.sock:/";
+        locations."/tiles/" = lib.mkIf cfg.web.powerTiles.enable {
+          alias = "${tilesDir}/";
+          # PMTiles relies on HTTP Range requests; gzip breaks Accept-Ranges.
+          extraConfig = ''
+            gzip off;
+            gzip_static off;
+            add_header Cache-Control "public, max-age=86400";
+          '';
+        };
         locations."/_app/immutable/".extraConfig = ''
           add_header Cache-Control "public, max-age=31536000, immutable";
         '';
         # Client-side routes all load the single-page app.
         locations."/".tryFiles = "$uri /200.html";
+      };
+    };
+
+    systemd.tmpfiles.rules = lib.mkIf cfg.web.powerTiles.enable [
+      "d ${tilesDir} 0755 ${dbUser} ${dbUser} -"
+      "d ${tilesCacheDir} 0750 ${dbUser} ${dbUser} -"
+    ];
+
+    # Build/refresh the UK/GB hairy PMTiles archive on deploy (triggered when
+    # the web package or builder changes) and weekly via timer. Type=exec lets
+    # nixos-rebuild switch return immediately while the archive updates
+    # atomically in the background.
+    systemd.services.gb-grid-power-tiles = lib.mkIf cfg.web.powerTiles.enable {
+      description = "GB grid — build self-hosted UK/GB power infrastructure PMTiles";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      wantedBy = [ "multi-user.target" ];
+      restartTriggers = [ powerTilesBin gb-grid-web-pkg ];
+
+      serviceConfig = {
+        Type = "exec";
+        User = dbUser;
+        Group = dbUser;
+        ExecStart = "${powerTilesBin}/bin/gb-grid-power-tiles --output ${tilesDir}/power.pmtiles --cache-dir ${tilesCacheDir}";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [ tilesDir tilesCacheDir ];
+      };
+    };
+
+    systemd.timers.gb-grid-power-tiles = lib.mkIf cfg.web.powerTiles.enable {
+      description = "Weekly refresh of self-hosted UK/GB power infrastructure PMTiles";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "Sun 03:30 UTC";
+        Persistent = true;
       };
     };
 
