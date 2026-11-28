@@ -5,14 +5,20 @@ Pipeline:
   1. Download (or reuse cached via HTTP If-Modified-Since) Geofabrik's
      ``united-kingdom-latest.osm.pbf`` extract, which Geofabrik cuts with
      complete ways so cables crossing the UK boundary remain intact.
-  2. Filter to power infrastructure only with ``osmium tags-filter`` (preserving
-     complete ways/relations — no geometric clipping).
-  3. Stream ``osmium export -f geojsonseq`` through Python into OpenInfraMap-
-     compatible vector layers (``power_line``, ``power_substation``,
-     ``power_substation_point``, ``power_plant``, ``power_plant_point``,
-     ``power_generator``, ``power_generator_area``) with per-feature minzoom
-     hints so low zooms stay compact while retaining every high-voltage line
-     and subsea cable.
+  2. Download (or reuse cached) offshore power infrastructure inside the UK
+     Exclusive Economic Zone (Marine Regions MRGID 5696) lobes that extend
+     beyond Geofabrik's UK polygon — notably the outer North Sea (Dogger Bank,
+     Sofia, Hornsea 1/2/3, East Anglia ONE/TWO/THREE, Norfolk Vanguard, Outer
+     Dowsing) plus Celtic Sea, Irish Sea, and North Atlantic UK EEZ waters —
+     via Overpass API with ``(._;>;);`` so ways and relations stay complete
+     ("hairy tiles", no geometric clipping).
+  3. Filter the UK PBF to power infrastructure with ``osmium tags-filter``
+     (preserving complete ways/relations), then stream ``osmium export`` over
+     the EEZ supplement first and the filtered UK PBF second, deduplicating by
+     OSM ``(@type, @id)`` into OpenInfraMap-compatible vector layers
+     (``power_line``, ``power_substation``, ``power_substation_point``,
+     ``power_plant``, ``power_plant_point``, ``power_generator``,
+     ``power_generator_area``).
   4. Pack into a single ``.pmtiles`` archive with ``tippecanoe`` using a "hairy
      tiles" approach (no bounding-box clip, so offshore wind export cables and
      subsea interconnectors keep extending across the surrounding seas).
@@ -32,18 +38,139 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 DEFAULT_PBF_URL = "https://download.geofabrik.de/europe/united-kingdom-latest.osm.pbf"
+DEFAULT_OVERPASS_URLS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+DEFAULT_EEZ_MAX_AGE_DAYS = 6.0
 DEFAULT_ATTRIBUTION = (
     '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>'
 )
 
+# Simplified offshore UK Exclusive Economic Zone polygons (lon, lat) derived from
+# Marine Regions British EEZ (MRGID 5696) for the marine lobes extending outside
+# Geofabrik's `united-kingdom.poly`. Each polygon closes strictly over water just
+# inside Geofabrik's boundary so there are zero offshore gaps and zero onshore
+# overlap (keeping the Overpass supplement tiny, ~1.5 MiB).
+UK_EEZ_OFFSHORE_POLYGONS: dict[str, list[tuple[float, float]]] = {
+    # North Sea & Dover Strait UK EEZ eastern median line (Shetland -> Channel).
+    "north_sea": [
+        (0.5568, 62.9721),
+        (0.8564, 62.6657),
+        (1.0721, 62.4153),
+        (1.5582, 61.7362),
+        (1.7882, 61.3562),
+        (1.8310, 61.1468),
+        (2.0750, 59.8961),
+        (1.7100, 59.2894),
+        (1.4817, 58.4294),
+        (1.9635, 57.9044),
+        (2.6119, 56.5943),
+        (3.2500, 56.0867),
+        (3.4000, 55.8350),
+        (2.8983, 54.6217),
+        (2.7633, 54.3800),
+        (2.8667, 53.9633),
+        (2.9883, 53.5850),
+        (3.2050, 52.7833),
+        (3.1833, 52.6217),
+        (3.0583, 52.4167),
+        (2.7033, 52.0883),
+        (2.4817, 51.8050),
+        (2.2533, 51.6131),
+        (2.2383, 51.5578),
+        (2.1203, 51.5031),
+        (2.0370, 51.3356),
+        (1.9536, 51.2400),
+        (1.7253, 51.0994),
+        (1.5467, 51.0378),
+        (1.3556, 50.9491),
+        (1.2814, 50.8955),
+        (1.2648, 50.7964),
+        (1.1226, 50.6430),
+        (0.7762, 50.3886),
+        (0.6020, 50.3272),
+        (0.0359, 50.2358),
+        (-0.2597, 50.2194),
+        # Western closure strictly over sea, overlapping Geofabrik's eastern edge.
+        (0.0000, 50.5500),
+        (1.1000, 50.9500),
+        (1.6500, 51.4500),
+        (1.9000, 52.5000),
+        (1.1000, 53.5000),
+        (0.3000, 55.8000),
+        (0.0000, 61.1000),
+    ],
+    # Celtic Sea / SW Approaches UK EEZ lobe (future floating offshore wind & cables).
+    "celtic_sea": [
+        (-2.8081, 49.9629),
+        (-3.5820, 49.5524),
+        (-5.6978, 49.1990),
+        (-9.6098, 48.0989),
+        (-9.8773, 47.4354),
+        (-10.8094, 48.1802),
+        (-9.9167, 48.1802),
+        (-9.8000, 48.5000),
+        (-9.4089, 48.5000),
+        (-9.2000, 49.3333),
+        (-8.7500, 49.5000),
+        (-8.4000, 50.1667),
+        (-8.0000, 50.3333),
+        (-8.0000, 50.5000),
+        (-7.6000, 50.5000),
+        (-7.6000, 50.6667),
+        (-7.2000, 50.6667),
+        (-6.5500, 51.5000),
+        (-6.1000, 51.6667),
+        (-5.8000, 51.3000),
+        (-6.0000, 50.3000),
+        (-6.6000, 49.7000),
+        (-4.5000, 49.8500),
+    ],
+    # Irish Sea offshore corridor around Isle of Man waters excluded from Geofabrik UK.
+    "irish_sea": [
+        (-5.4500, 52.5000),
+        (-5.4500, 54.1500),
+        (-4.8500, 54.1500),
+        (-4.8500, 53.9500),
+        (-4.2000, 53.9500),
+        (-3.8000, 54.1500),
+        (-3.8000, 53.5500),
+        (-5.0000, 52.5000),
+    ],
+    # North Atlantic / Faroe-Shetland UK EEZ shelf north & west of Hebrides/Shetland.
+    "north_atlantic": [
+        (-9.1167, 56.3583),
+        (-12.2000, 56.5417),
+        (-12.2000, 56.7000),
+        (-14.3310, 56.5772),
+        (-14.8601, 57.6170),
+        (-14.7591, 58.6707),
+        (-14.2145, 59.4616),
+        (-13.2707, 60.1505),
+        (-9.0110, 59.9408),
+        (-4.7375, 60.4016),
+        (-3.0554, 61.9872),
+        (-0.4907, 63.8871),
+        (0.4683, 63.0553),
+        (0.0000, 61.1000),
+        (-1.7000, 61.0000),
+        (-7.0000, 59.0000),
+        (-8.5000, 57.5000),
+    ],
+}
+
 OSMIUM_EXPORT_CONFIG = {
     "attributes": {
-        "type": False,
-        "id": False,
+        "type": True,
+        "id": True,
         "version": False,
         "changeset": False,
         "timestamp": False,
@@ -96,6 +223,42 @@ OSMIUM_EXPORT_CONFIG = {
 }
 
 _NUM_UNIT_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)\s*$")
+
+# Match operational GB HVDC interconnectors in OSM (name / name:en / operator)
+# to their canonical BMRS interconnector station codes (migration 0017).
+INTERCONNECTOR_MATCHERS: list[tuple[str, re.Pattern[str]]] = [
+    ("INTIFA2", re.compile(r"\bifa\s*2\b", re.IGNORECASE)),
+    ("INTFR", re.compile(r"\bifa\s*(?:2000|1)\b|cross-channel", re.IGNORECASE)),
+    ("INTELEC", re.compile(r"\beleclink\b", re.IGNORECASE)),
+    ("INTNED", re.compile(r"\bbritned\b", re.IGNORECASE)),
+    ("INTNEM", re.compile(r"\bnemo\s*link\b", re.IGNORECASE)),
+    ("INTIRL", re.compile(r"\bmoyle\b", re.IGNORECASE)),
+    ("INTEW", re.compile(r"\beast[\s-]+west\s+interconnector\b|\bewic\b", re.IGNORECASE)),
+    ("INTGRNL", re.compile(r"\bgreenlink\b", re.IGNORECASE)),
+    ("INTNSL", re.compile(r"\bnorth\s+sea\s+link\b", re.IGNORECASE)),
+    ("INTVKL", re.compile(r"\bviking\s+link\b", re.IGNORECASE)),
+]
+
+
+def match_interconnector(
+    tags: dict[str, Any],
+    *,
+    is_hvdc: bool,
+    construction: bool,
+    disused: bool,
+) -> str | None:
+    """Return canonical BMRS station code if an OSM line/cable is a GB interconnector."""
+    if not is_hvdc or construction or disused:
+        return None
+    haystack = " ".join(
+        str(tags.get(k) or "") for k in ("name", "name:en", "operator")
+    ).strip()
+    if not haystack:
+        return None
+    for code, pat in INTERCONNECTOR_MATCHERS:
+        if pat.search(haystack):
+            return code
+    return None
 
 
 def parse_voltages_kv(raw: str | None) -> list[float]:
@@ -279,10 +442,7 @@ def transform_feature(feat: dict[str, Any]) -> list[dict[str, Any]]:
     power = tags.get("power")
     construction = False
     disused = False
-    if not power and tags.get("construction:power"):
-        power = tags["construction:power"]
-        construction = True
-    elif power == "construction" and tags.get("construction:power"):
+    if (not power or power == "construction") and tags.get("construction:power"):
         power = tags["construction:power"]
         construction = True
     elif not power and (tags.get("disused:power") or tags.get("abandoned:power")):
@@ -328,6 +488,11 @@ def transform_feature(feat: dict[str, Any]) -> list[dict[str, Any]]:
             props["construction"] = True
         if disused:
             props["disused"] = True
+        ic = match_interconnector(
+            tags, is_hvdc=is_hvdc, construction=construction, disused=disused
+        )
+        if ic:
+            props["interconnector"] = ic
         is_subsea = location == "underwater"
         return [
             {
@@ -514,25 +679,181 @@ def download_pbf(url: str, dest: Path) -> bool:
     return stat.st_mtime != prev_mtime or stat.st_size != prev_size
 
 
+def build_overpass_eez_query(
+    polygons: dict[str, list[tuple[float, float]]] = UK_EEZ_OFFSHORE_POLYGONS,
+) -> str:
+    """Build an Overpass QL query fetching complete offshore UK EEZ power features."""
+    clauses: list[str] = []
+    for pts in polygons.values():
+        poly_str = " ".join(f"{lat:.4f} {lon:.4f}" for lon, lat in pts)
+        clauses.append(
+            f'  nwr["power"~"^(line|minor_line|cable|substation|plant|generator)$"]'
+            f'(poly:"{poly_str}");'
+        )
+        clauses.append(
+            f'  nwr["construction:power"~"^(line|minor_line|cable|substation|plant|generator)$"]'
+            f'(poly:"{poly_str}");'
+        )
+    return "[out:xml][timeout:180];\n(\n" + "\n".join(clauses) + "\n);\n(._;>;);\nout body;\n"
+
+
+def download_eez_osm(
+    dest: Path,
+    *,
+    urls: tuple[str, ...] = DEFAULT_OVERPASS_URLS,
+    max_age_days: float = DEFAULT_EEZ_MAX_AGE_DAYS,
+    force: bool = False,
+) -> bool:
+    """Fetch offshore UK EEZ power features from Overpass into ``dest`` (OSM XML).
+
+    Reuses a fresh cached file when younger than ``max_age_days``. If Overpass
+    is temporarily unavailable and a cached copy already exists, warns and falls
+    back to the cached copy. Returns True if ``dest`` was freshly downloaded.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not force and dest.exists() and dest.stat().st_size > 0:
+        age_days = (time.time() - dest.stat().st_mtime) / 86400.0
+        if age_days < max_age_days:
+            print(
+                f"[power-tiles] reusing cached UK EEZ offshore extract "
+                f"({age_days:.1f}d old): {dest}",
+                flush=True,
+            )
+            return False
+
+    query = build_overpass_eez_query()
+    payload = urllib.parse.urlencode({"data": query}).encode("utf-8")
+    last_err: Exception | None = None
+    for url in urls:
+        for attempt in range(1, 3):
+            try:
+                print(
+                    f"[power-tiles] fetching UK EEZ offshore power features from {url} "
+                    f"(attempt {attempt})...",
+                    flush=True,
+                )
+                req = urllib.request.Request(
+                    url,
+                    data=payload,
+                    headers={"User-Agent": "gb-grid-power-tiles/1.0"},
+                )
+                with urllib.request.urlopen(req, timeout=210) as resp:
+                    raw = resp.read()
+                if not raw.lstrip().startswith(b"<?xml") or b"<osm" not in raw[:512]:
+                    raise RuntimeError("Overpass response was not valid OSM XML")
+                tmp_dest = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+                try:
+                    tmp_dest.write_bytes(raw)
+                    os.replace(tmp_dest, dest)
+                finally:
+                    if tmp_dest.exists():
+                        tmp_dest.unlink()
+                print(
+                    f"[power-tiles] wrote {dest} ({len(raw) / (1024 * 1024):.2f} MiB)",
+                    flush=True,
+                )
+                return True
+            except Exception as err:
+                last_err = err
+                print(f"[power-tiles] Overpass fetch failed ({url}): {err}", file=sys.stderr)
+                if attempt < 2:
+                    time.sleep(5)
+
+    if dest.exists() and dest.stat().st_size > 0:
+        print(
+            f"[power-tiles] warning: Overpass unavailable ({last_err}); "
+            f"reusing existing cached {dest}",
+            file=sys.stderr,
+        )
+        return False
+    raise RuntimeError(f"failed to fetch UK EEZ offshore OSM data: {last_err}")
+
+
 def stamp_path(output: Path) -> Path:
     return output.with_suffix(output.suffix + ".stamp")
 
 
-def pbf_fingerprint(pbf: Path) -> str:
+def pbf_fingerprint(pbf: Path, eez_osm: Path | None = None) -> str:
     st = pbf.stat()
     h = hashlib.sha256()
     h.update(f"{pbf.name}:{st.st_size}:{int(st.st_mtime)}".encode())
+    if eez_osm is not None and eez_osm.exists():
+        est = eez_osm.stat()
+        h.update(b"\0")
+        h.update(f"{eez_osm.name}:{est.st_size}:{int(est.st_mtime)}".encode())
+    h.update(b"\0")
+    h.update(Path(__file__).read_bytes())
     return h.hexdigest()
+
+
+def _osm_dedup_key(feat: dict[str, Any]) -> tuple[str, int, str] | None:
+    """Stable deduplication key for ``osmium export`` features across merged sources."""
+    props = feat.get("properties") or {}
+    osm_type = props.get("@type")
+    osm_id = props.get("@id")
+    gtype = (feat.get("geometry") or {}).get("type")
+    if osm_type is None or osm_id is None or gtype is None:
+        return None
+    # Closed ways can emit both LineString and Polygon in osmium export, so key on kind.
+    kind = "area" if gtype in ("Polygon", "MultiPolygon") else gtype
+    return (str(osm_type), int(osm_id), kind)
+
+
+def _stream_osmium_export(
+    osmium: str,
+    export_cfg: Path,
+    src: Path,
+    out_f: Any,
+    counts: dict[str, int],
+    seen: set[tuple[str, int, str]],
+) -> int:
+    """Export one OSM source into ``out_f``, skipping OSM objects already in ``seen``."""
+    added = 0
+    exporter = subprocess.Popen(
+        [
+            osmium,
+            "export",
+            "-c",
+            str(export_cfg),
+            "-f",
+            "geojsonseq",
+            str(src),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    assert exporter.stdout is not None
+    for raw_line in exporter.stdout:
+        line = raw_line.lstrip("\x1e").strip()
+        if not line:
+            continue
+        feat = json.loads(line)
+        key = _osm_dedup_key(feat)
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        for out_feat in transform_feature(feat):
+            layer = out_feat["tippecanoe"]["layer"]
+            counts[layer] = counts.get(layer, 0) + 1
+            added += 1
+            out_f.write("\x1e" + json.dumps(out_feat, separators=(",", ":")) + "\n")
+    ret = exporter.wait()
+    if ret != 0:
+        raise RuntimeError(f"osmium export failed for {src} with exit code {ret}")
+    return added
 
 
 def build_tiles(
     pbf: Path,
     output: Path,
     *,
+    eez_osm: Path | None = None,
     min_zoom: int = 4,
     max_zoom: int = 14,
 ) -> dict[str, int]:
-    """Filter PBF -> transform GeoJSONSeq -> pack hairy PMTiles archive."""
+    """Filter PBF (+ optional UK EEZ offshore OSM) -> transform GeoJSONSeq -> pack hairy PMTiles."""
     osmium = require_tool("osmium")
     tippecanoe = require_tool("tippecanoe")
 
@@ -567,36 +888,20 @@ def build_tiles(
         )
 
         # 2. Stream osmium export into OpenInfraMap-schema GeoJSONSeq.
+        #    Export the UK EEZ offshore supplement first so cross-boundary offshore
+        #    wind farms (e.g. Hornsea 1/2) keep their complete Overpass geometry
+        #    before Geofabrik's clipped UK extract is merged in.
         print("[power-tiles] exporting & normalising GeoJSONSeq...", flush=True)
         counts: dict[str, int] = {}
-        exporter = subprocess.Popen(
-            [
-                osmium,
-                "export",
-                "-c",
-                str(export_cfg),
-                "-f",
-                "geojsonseq",
-                str(filtered_pbf),
-            ],
-            stdout=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-        )
-        assert exporter.stdout is not None
+        seen: set[tuple[str, int, str]] = set()
         with geojsonseq.open("w", encoding="utf-8") as out_f:
-            for raw_line in exporter.stdout:
-                line = raw_line.lstrip("\x1e").strip()
-                if not line:
-                    continue
-                feat = json.loads(line)
-                for out_feat in transform_feature(feat):
-                    layer = out_feat["tippecanoe"]["layer"]
-                    counts[layer] = counts.get(layer, 0) + 1
-                    out_f.write("\x1e" + json.dumps(out_feat, separators=(",", ":")) + "\n")
-        ret = exporter.wait()
-        if ret != 0:
-            raise RuntimeError(f"osmium export failed with exit code {ret}")
+            if eez_osm is not None and eez_osm.exists():
+                eez_n = _stream_osmium_export(osmium, export_cfg, eez_osm, out_f, counts, seen)
+                print(
+                    f"[power-tiles] added {eez_n:,} features from UK EEZ offshore extract",
+                    flush=True,
+                )
+            _stream_osmium_export(osmium, export_cfg, filtered_pbf, out_f, counts, seen)
 
         total = sum(counts.values())
         print(f"[power-tiles] prepared {total:,} features: {counts}", flush=True)
@@ -660,12 +965,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Use an existing local .osm.pbf instead of downloading.",
     )
+    p.add_argument(
+        "--eez-osm",
+        type=Path,
+        default=None,
+        help="Use an existing local UK EEZ offshore .osm XML file instead of querying Overpass.",
+    )
+    p.add_argument(
+        "--no-eez",
+        action="store_true",
+        help="Skip the UK EEZ offshore Overpass supplement (use only the Geofabrik UK PBF).",
+    )
     p.add_argument("--min-zoom", type=int, default=4, help="Minimum zoom (default: 4).")
     p.add_argument("--max-zoom", type=int, default=14, help="Maximum zoom (default: 14).")
     p.add_argument(
         "--force",
         action="store_true",
-        help="Rebuild even if the cached PBF has not changed since the last build.",
+        help="Rebuild even if the cached inputs have not changed since the last build.",
     )
     return p.parse_args(argv)
 
@@ -682,7 +998,18 @@ def main(argv: list[str] | None = None) -> int:
         pbf = args.cache_dir / "united-kingdom-latest.osm.pbf"
         download_pbf(args.pbf_url, pbf)
 
-    fp = pbf_fingerprint(pbf)
+    eez_osm: Path | None = None
+    if not args.no_eez:
+        if args.eez_osm is not None:
+            eez_osm = args.eez_osm
+            if not eez_osm.exists():
+                print(f"error: EEZ OSM file not found: {eez_osm}", file=sys.stderr)
+                return 1
+        else:
+            eez_osm = args.cache_dir / "uk-eez-offshore-power.osm"
+            download_eez_osm(eez_osm, force=args.force)
+
+    fp = pbf_fingerprint(pbf, eez_osm)
     sp = stamp_path(args.output)
     if (
         not args.force
@@ -690,10 +1017,19 @@ def main(argv: list[str] | None = None) -> int:
         and sp.exists()
         and sp.read_text(encoding="utf-8").strip() == fp
     ):
-        print(f"[power-tiles] {args.output} is already up to date with {pbf.name}; skipping.", flush=True)
+        print(
+            f"[power-tiles] {args.output} is already up to date with {pbf.name}; skipping.",
+            flush=True,
+        )
         return 0
 
-    build_tiles(pbf, args.output, min_zoom=args.min_zoom, max_zoom=args.max_zoom)
+    build_tiles(
+        pbf,
+        args.output,
+        eez_osm=eez_osm,
+        min_zoom=args.min_zoom,
+        max_zoom=args.max_zoom,
+    )
     sp.write_text(fp + "\n", encoding="utf-8")
     return 0
 

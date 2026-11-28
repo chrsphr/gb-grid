@@ -187,6 +187,37 @@ async fn dispatch_rows(
     Ok(rows)
 }
 
+/// True for GB interconnector BMUs (trading `I*D`/`I*G` and error `EA*`/`IE*`
+/// units, matching migration 0017). Elexon publishes dummy `MEL = 0` on these
+/// units even while importing (+MW), so MEL capping must not apply to them.
+pub fn is_interconnector_bmu(unit: &str) -> bool {
+    let b = unit.as_bytes();
+    if b.len() >= 4 && (b[3] == b'-' || b[3] == b'_') {
+        if matches!(
+            &unit[..3],
+            "IFD" | "IFG"
+                | "I2D" | "I2G"
+                | "ILD" | "ILG"
+                | "IBD" | "IBG"
+                | "IND" | "ING"
+                | "IMD" | "IMG"
+                | "IID" | "IIG"
+                | "IGD" | "IGG"
+                | "ISD" | "ISG"
+                | "IVD" | "IVG"
+        ) {
+            return true;
+        }
+        if b[3] == b'-' && matches!(&unit[..3], "EAD" | "EAG" | "IED" | "IEG") {
+            let rest = &unit[4..];
+            return ["FRAN", "IFA2", "ELEC", "BRTN", "NEMO", "MOYL", "EWIC", "GRN", "NSL", "VKL"]
+                .iter()
+                .any(|s| rest.starts_with(s));
+        }
+    }
+    false
+}
+
 /// Port of `analytics.bmu_dispatch` for a single unit: interpolate PN/BOALF/MELS
 /// onto the grid and combine elementwise into `bmu_dispatch` rows.
 async fn bmu_dispatch_unit(
@@ -207,12 +238,16 @@ async fn bmu_dispatch_unit(
             .collect();
         boa_segments(&so)
     };
-    let (mel_segs, mel_keys) = fetch_mels(conn, unit, start, end).await?;
 
     let pn_raw = interp_segments(&pn_segs, &pn_keys, idx);
     let boa_all = interp_segments(&boa_segs, &boa_keys, idx);
     let boa_so = interp_segments(&boa_so_segs, &boa_so_keys, idx);
-    let mel_series = interp_segments(&mel_segs, &mel_keys, idx);
+    let mel_series = if is_interconnector_bmu(unit) {
+        vec![f64::NAN; idx.len()]
+    } else {
+        let (mel_segs, mel_keys) = fetch_mels(conn, unit, start, end).await?;
+        interp_segments(&mel_segs, &mel_keys, idx)
+    };
 
     let p = idx.len();
     let mut rows = Vec::new();

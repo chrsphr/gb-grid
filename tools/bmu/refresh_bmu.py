@@ -284,6 +284,28 @@ def _num(x) -> float | None:
 # ------------------------------------------------------------------ matching
 
 STATION_RE = re.compile(r"-?\d+[A-Z]?$")  # same as migration 0005
+INTERCONNECTOR_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"^(IF[DG][-_]|(EA|IE)[DG]-FRAN)"), "INTFR"),
+    (re.compile(r"^(I2[DG][-_]|(EA|IE)[DG]-IFA2)"), "INTIFA2"),
+    (re.compile(r"^(IL[DG][-_]|(EA|IE)[DG]-ELEC)"), "INTELEC"),
+    (re.compile(r"^(IB[DG][-_]|(EA|IE)[DG]-BRTN)"), "INTNED"),
+    (re.compile(r"^(IN[DG][-_]|(EA|IE)[DG]-NEMO)"), "INTNEM"),
+    (re.compile(r"^(IM[DG][-_]|(EA|IE)[DG]-MOYL)"), "INTIRL"),
+    (re.compile(r"^(II[DG][-_]|(EA|IE)[DG]-EWIC)"), "INTEW"),
+    (re.compile(r"^(IG[DG][-_]|(EA|IE)[DG]-GRN)"), "INTGRNL"),
+    (re.compile(r"^(IS[DG][-_]|(EA|IE)[DG]-NSL)"), "INTNSL"),
+    (re.compile(r"^(IV[DG][-_]|(EA|IE)[DG]-VKL)"), "INTVKL"),
+]
+
+
+def interconnector_code(ngc_bm_unit: str, bm_unit: str | None) -> str | None:
+    """Return canonical BMRS interconnector code (INTFR, INTVKL, ...) or None."""
+    if bm_unit is not None and not bm_unit.startswith("I_"):
+        return None
+    for pat, code in INTERCONNECTOR_PATTERNS:
+        if pat.match(ngc_bm_unit):
+            return code
+    return None
 _GENERIC_WORDS = """
     wind farm wf windfarm offshore onshore bess battery batteries energy storage store
     power station ps ltd limited plc solar pv park project site the and of at bmu unit
@@ -657,8 +679,12 @@ def name_match(r: dict, stations: dict, sites: list[dict], review: list[dict]) -
 
 
 def fuel_type(r: dict, stats: dict) -> tuple[str | None, str | None, str | None]:
-    """bmrs_fuel_type: Elexon > existing > inferred from the matched technology."""
+    """bmrs_fuel_type: interconnector > Elexon > existing > inferred from matched technology."""
     u, b, site = r["u"], r["b"], r["site"]
+    ic = interconnector_code(r["id"], r["bm_unit"])
+    if ic:
+        reg = b.get("REG FUEL TYPE") or "OTHER"
+        return ic, reg, "interconnector"
     fuel, fuel_src = u.get("fuelType"), "elexon"
     if not fuel:
         fuel, fuel_src = (b.get("BMRS FUEL TYPE") or None), "csv:0004"

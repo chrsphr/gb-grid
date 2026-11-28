@@ -16,11 +16,23 @@ Definitions used here:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from datetime import datetime
 
+import numpy as np
 import pandas as pd
 import psycopg
+
+_IC_BMU_RE = re.compile(
+    r"^((IF|I2|IB|IN|IL|IM|II|IS|IV|IG)[DG][-_]|"
+    r"(EA|IE)[DG]-(FRAN|IFA2|ELEC|BRTN|NEMO|MOYL|EWIC|GRN|NSL|VKL))"
+)
+
+
+def is_interconnector_bmu(unit: str) -> bool:
+    """True for GB interconnector BMUs whose dummy MEL=0 must not cap +MW imports."""
+    return bool(_IC_BMU_RE.match(unit))
 
 
 def _fetchdf(conn: psycopg.Connection, sql: str, params: tuple) -> pd.DataFrame:
@@ -224,14 +236,17 @@ def bmu_dispatch(
             "level_to",
             order_cols=boa_order,
         )
-        mel_u = mel[mel["national_grid_bm_unit"] == unit]
-        mel_series = _interp_segments(
-            mel_u,
-            idx,
-            "level_from",
-            "level_to",
-            order_cols=["notification_sequence", "time_from"],
-        )
+        if is_interconnector_bmu(unit):
+            mel_series = pd.Series(np.nan, index=idx, dtype="float64")
+        else:
+            mel_u = mel[mel["national_grid_bm_unit"] == unit]
+            mel_series = _interp_segments(
+                mel_u,
+                idx,
+                "level_from",
+                "level_to",
+                order_cols=["notification_sequence", "time_from"],
+            )
 
         # MEL is a physical cap — a unit cannot exceed it. Apply to PN and BOA.
         # Where MEL is unknown, leave the value uncapped.

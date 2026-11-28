@@ -27,22 +27,39 @@ COMMENT ON SCHEMA api IS 'Read API for the gb-grid web UI (served by PostgREST).
 -- Reference data
 -- ---------------------------------------------------------------------------
 
--- Every station (BMU id minus its unit suffix): a display name, mean location
--- of its BMUs (NULL if none are located), modal fuel type, BMU count, and
--- whether any of its BMUs has dispatch data (for the dispatch page's station
--- picker). The name is the most common BMU name with its trailing unit number
--- removed ("Seagreen1 Offshore WF 3" -> "Seagreen1 Offshore WF"); BMU names
--- without a space are usually just codes, so they're ignored.
+-- Every station (BMU id minus its unit suffix, or canonical interconnector code
+-- for interconnector BMUs): a display name, mean location of its BMUs (NULL if
+-- none are located), modal fuel type, BMU count, and whether any of its BMUs
+-- has dispatch data (for the dispatch page's station picker). The name is the
+-- most common BMU name with its trailing unit number removed ("Seagreen1
+-- Offshore WF 3" -> "Seagreen1 Offshore WF"); BMU names without a space are
+-- usually just codes, so they're ignored. Interconnectors get fixed names since
+-- their BMUs are named per trading party ("Flow into UK", etc.).
 CREATE FUNCTION api.stations()
 RETURNS TABLE (
   station text, name text, latitude double precision, longitude double precision,
   fuel_type text, bmus int, has_dispatch boolean
 ) LANGUAGE sql STABLE AS $$
-  WITH dispatched AS (SELECT DISTINCT bmu FROM bmu_dispatch_daily_mw)
+  WITH dispatched AS (SELECT DISTINCT bmu FROM bmu_dispatch_daily_mw),
+  ic_names(station, name) AS (VALUES
+    ('INTFR',   'IFA (GB–France)'),
+    ('INTIFA2', 'IFA2 (GB–France)'),
+    ('INTELEC', 'ElecLink (GB–France)'),
+    ('INTNED',  'BritNed (GB–Netherlands)'),
+    ('INTNEM',  'Nemo Link (GB–Belgium)'),
+    ('INTIRL',  'Moyle (GB–Northern Ireland)'),
+    ('INTEW',   'East–West (GB–Ireland)'),
+    ('INTGRNL', 'Greenlink (GB–Ireland)'),
+    ('INTNSL',  'North Sea Link (GB–Norway)'),
+    ('INTVKL',  'Viking Link (GB–Denmark)')
+  )
   SELECT b.station,
-         mode() WITHIN GROUP (
-           ORDER BY nullif(btrim(regexp_replace(b.bmu_name, '[\s_-]*\d+[A-Z]?$', '')), ''))
-           FILTER (WHERE b.bmu_name ~ '\s'),
+         coalesce(
+           ic.name,
+           mode() WITHIN GROUP (
+             ORDER BY nullif(btrim(regexp_replace(b.bmu_name, '[\s_-]*\d+[A-Z]?$', '')), ''))
+             FILTER (WHERE b.bmu_name ~ '\s')
+         ),
          avg(b.latitude),
          avg(b.longitude),
          mode() WITHIN GROUP (ORDER BY coalesce(b.bmrs_fuel_type, 'UNKNOWN')),
@@ -50,8 +67,9 @@ RETURNS TABLE (
          bool_or(d.bmu IS NOT NULL)
   FROM bmu b
   LEFT JOIN dispatched d ON d.bmu = b.ngc_bm_unit
+  LEFT JOIN ic_names ic ON ic.station = b.station
   WHERE b.station IS NOT NULL AND b.station <> ''
-  GROUP BY b.station
+  GROUP BY b.station, ic.name
   ORDER BY b.station
 $$;
 
@@ -207,11 +225,27 @@ CREATE FUNCTION api.station_grid(
   fuel text, start_ts timestamptz, end_ts timestamptz, pct boolean DEFAULT true
 ) RETURNS TABLE (station text, rank int, ts bigint[], value double precision[])
 LANGUAGE sql STABLE AS $$
-  WITH sel AS (
-    SELECT b.ngc_bm_unit, b.station, b.latitude
+  WITH ic_lat(station, lat) AS (VALUES
+    ('INTNSL',  55.15), -- Blyth
+    ('INTIRL',  55.07), -- Auchencrosh
+    ('INTEW',   53.24), -- Deeside
+    ('INTVKL',  52.92), -- Bicker Fen
+    ('INTGRNL', 51.67), -- Pembroke
+    ('INTNED',  51.44), -- Isle of Grain
+    ('INTNEM',  51.31), -- Richborough
+    ('INTFR',   51.11), -- Sellindge
+    ('INTELEC', 51.10), -- Folkestone
+    ('INTIFA2', 50.82)  -- Chilling
+  ),
+  sel AS (
+    SELECT b.ngc_bm_unit, b.station, coalesce(ic.lat, b.latitude) AS latitude
     FROM bmu b
-    WHERE coalesce(b.bmrs_fuel_type, 'UNKNOWN') = station_grid.fuel
-      AND b.latitude IS NOT NULL AND b.longitude IS NOT NULL
+    LEFT JOIN ic_lat ic ON ic.station = b.station
+    WHERE (
+      (station_grid.fuel = 'INT' AND coalesce(b.bmrs_fuel_type, 'UNKNOWN') LIKE 'INT%')
+      OR coalesce(b.bmrs_fuel_type, 'UNKNOWN') = station_grid.fuel
+    )
+      AND (ic.lat IS NOT NULL OR (b.latitude IS NOT NULL AND b.longitude IS NOT NULL))
   ),
   ns AS (
     SELECT sel.station, row_number() OVER (ORDER BY avg(sel.latitude) DESC)::int AS rnk
