@@ -62,7 +62,7 @@
           version = "0.1.0";
           src = ./web;
           nodejs = pkgs.nodejs_22;
-          npmDepsHash = "sha256-FNpMVnzeB3agN6o+SqX1uzPbgxWnyzlTuaQT8tkbyPU=";
+          npmDepsHash = "sha256-hEw1SWs39yjJ63IA1J/wXBY4f4MqI7Lmya9vfJiIXQw=";
           installPhase = ''
             runHook preInstall
             cp -r build $out
