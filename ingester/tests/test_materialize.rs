@@ -290,3 +290,61 @@ async fn test_materialize_dispatch_empty_bmus_falls_back_to_active() {
         .get(0);
     assert_eq!(count, 12);
 }
+
+#[tokio::test]
+async fn test_materialize_interconnector_ignores_zero_mel() {
+    let Some(cfg) = common::config() else {
+        eprintln!("SKIP");
+        return;
+    };
+    let Some(conn) = common::connect().await else {
+        eprintln!("SKIP");
+        return;
+    };
+    let _guard = lock();
+    common::truncate(&conn, TABLES).await;
+
+    let start = dt(2026, 5, 1, 12, 0, 0);
+    let end = dt(2026, 5, 1, 13, 0, 0);
+
+    // Import (+1400 MW) and export (-1200 MW) BMUs on North Sea Link, both with
+    // Elexon's dummy MEL = 0. Neither should be clipped to 0.
+    for (ngc, bm, lvl) in [("ISG-NDPL1", "I_ISG-NDPL1", 1400.0_f64), ("ISD-NDPL1", "I_ISD-NDPL1", -1200.0_f64)] {
+        conn.execute(
+            "INSERT INTO pn \
+             (national_grid_bm_unit, bm_unit, settlement_date, settlement_period, \
+              time_from, time_to, level_from, level_to) \
+             VALUES ($1, $2, NULL, NULL, $3, $4, $5, $5)",
+            &[&ngc, &bm, &start, &end, &lvl],
+        )
+        .await
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mels \
+             (national_grid_bm_unit, bm_unit, settlement_date, settlement_period, \
+              time_from, time_to, level_from, level_to, notification_time, notification_sequence) \
+             VALUES ($1, $2, NULL, NULL, $3, $4, 0.0, 0.0, NULL, 1)",
+            &[&ngc, &bm, &start, &end],
+        )
+        .await
+        .unwrap();
+    }
+
+    let units = vec!["ISG-NDPL1".to_string(), "ISD-NDPL1".to_string()];
+    materialize_dispatch(&cfg, start, end, Some(&units), Some(1), 5)
+        .await
+        .unwrap();
+
+    for (unit, expected) in [("ISG-NDPL1", 1400.0), ("ISD-NDPL1", -1200.0)] {
+        let row = conn
+            .query_one(
+                "SELECT pn_mw, boa_level_mw, mel_mw FROM bmu_dispatch WHERE bmu = $1 AND ts = $2",
+                &[&unit, &start],
+            )
+            .await
+            .unwrap();
+        chk(row.get(0), Some(expected), &format!("{unit} pn_mw"));
+        chk(row.get(1), Some(expected), &format!("{unit} boa_level_mw"));
+        chk(row.get(2), None, &format!("{unit} mel_mw"));
+    }
+}

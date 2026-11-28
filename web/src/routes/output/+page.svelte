@@ -109,7 +109,7 @@
 		{ fuel: 'BIOMASS', title: 'Biomass', note: LOAD, pct: true },
 		{ fuel: 'NPSHYD', title: 'Hydro', note: LOAD, pct: true },
 		{ fuel: 'PS', title: 'Pumped storage', note: NET, pct: false },
-		{ fuel: 'INTEW', title: 'East–West interconnector', note: NET, pct: false },
+		{ fuel: 'INT', title: 'Interconnectors', note: NET, pct: false },
 		{ fuel: 'OTHER', title: 'Other (batteries, solar and more)', note: NET, pct: false }
 	];
 

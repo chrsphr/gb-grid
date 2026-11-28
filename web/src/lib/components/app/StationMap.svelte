@@ -1,7 +1,8 @@
 <!--
-  Located stations as dots coloured by fuel group on an OpenInfraMap-styled
-  power infrastructure basemap (transmission lines, cables, substations, plants).
-  Hover shows the station; click calls `onselect`. Selected stations get an ink ring.
+  Located stations as dots and interconnectors as linear cable features,
+  coloured by fuel group on an OpenInfraMap-styled power infrastructure basemap
+  (transmission lines, cables, substations, plants). Hover shows the station;
+  click calls `onselect`. Selected features get an ink outline.
 -->
 <script lang="ts">
 	import 'maplibre-gl/dist/maplibre-gl.css';
@@ -24,11 +25,18 @@
 	import type { FeatureCollection, Point } from 'geojson';
 	import type { Station } from '#lib/api.js';
 	import {
+		INTERCONNECTOR_CODES,
 		OIM_ATTRIBUTION,
 		OIM_FONT,
 		POWER_PMTILES_PATH,
 		POWER_PMTILES_URL,
 		VOLTAGE_LEGEND,
+		interconnectorCasingColor,
+		interconnectorCasingOpacity,
+		interconnectorCasingWidth,
+		interconnectorFilter,
+		interconnectorHitWidth,
+		interconnectorLineWidth,
 		labelPaint,
 		lineLabelFilter,
 		lineLabelLowZoomFilter,
@@ -87,7 +95,21 @@
 		return () => ac.abort();
 	});
 
-	const located = $derived(stations.filter((s) => s.latitude !== null && s.longitude !== null));
+	// Interconnectors are rendered as selectable linear cable features rather than points.
+	const interconnectorByCode = $derived(
+		new Map(stations.filter((s) => INTERCONNECTOR_CODES.has(s.station)).map((s) => [s.station, s]))
+	);
+	const visibleInterconnectors = $derived([...interconnectorByCode.keys()]);
+	const icFilter = $derived(interconnectorFilter(visibleInterconnectors));
+	const icVisibility = $derived<'visible' | 'none'>(
+		visibleInterconnectors.length > 0 ? 'visible' : 'none'
+	);
+
+	const located = $derived(
+		stations.filter(
+			(s) => s.latitude !== null && s.longitude !== null && !INTERCONNECTOR_CODES.has(s.station)
+		)
+	);
 	const selectedSet = $derived(new Set(selected));
 
 	const data = $derived<FeatureCollection>({
@@ -107,7 +129,11 @@
 	});
 
 	const groupsPresent = $derived(
-		FUEL_GROUPS.filter((g) => located.some((s) => fuelGroup(s.fuel_type).id === g.id))
+		FUEL_GROUPS.filter(
+			(g) =>
+				located.some((s) => fuelGroup(s.fuel_type).id === g.id) ||
+				(g.id === 'int' && tilesAvailable && visibleInterconnectors.length > 0)
+		)
 	);
 
 	const plantFill = $derived(mode === 'dark' ? 'hsl(30, 18%, 45%)' : 'hsl(30, 20%, 35%)');
@@ -115,6 +141,7 @@
 	const subStrokeLow = $derived(mode === 'dark' ? '#1f232a' : '#eee');
 	const subStrokeHigh = $derived(mode === 'dark' ? '#d4d8e0' : '#333');
 	const textPaint = $derived(labelPaint(mode));
+	const interconnectorColor = $derived(fuelGroup('INTFR').color[mode]);
 
 	let hovered = $state<{
 		lnglat: [number, number];
@@ -122,7 +149,14 @@
 		name: string;
 		fuel: string;
 		bmus: number;
+		isLine?: boolean;
 	} | null>(null);
+
+	const hoveredIc = $derived(hovered?.isLine ? hovered.station : null);
+	const icLineWidth = $derived(interconnectorLineWidth(selected, hoveredIc));
+	const icCasingWidth = $derived(interconnectorCasingWidth(selected, hoveredIc));
+	const icCasingColor = $derived(interconnectorCasingColor(selected, hoveredIc, mode));
+	const icCasingOpacity = $derived(interconnectorCasingOpacity(selected, hoveredIc));
 </script>
 
 <div class="relative overflow-hidden rounded-md border bg-card {cls}">
@@ -131,7 +165,7 @@
 		{style}
 		bounds={[
 			[-8.6, 49.8],
-			[2.0, 60.9]
+			[3.2, 60.9]
 		]}
 		fitBoundsOptions={{ padding: 8 }}
 		minZoom={3}
@@ -322,6 +356,32 @@
 					}}
 				/>
 
+				<!-- Selectable interconnector BMUs as linear cable features (stays visible even when background grid is off). -->
+				<LineLayer
+					id="interconnectors-casing"
+					beforeId="stations-dots"
+					sourceLayer="power_line"
+					filter={icFilter}
+					layout={{ visibility: icVisibility, 'line-join': 'round', 'line-cap': 'round' }}
+					paint={{
+						'line-color': icCasingColor,
+						'line-width': icCasingWidth,
+						'line-opacity': icCasingOpacity
+					}}
+				/>
+				<LineLayer
+					id="interconnectors-line"
+					beforeId="stations-dots"
+					sourceLayer="power_line"
+					filter={icFilter}
+					layout={{ visibility: icVisibility, 'line-join': 'round', 'line-cap': 'round' }}
+					paint={{
+						'line-color': interconnectorColor,
+						'line-width': icLineWidth,
+						'line-opacity': 0.95
+					}}
+				/>
+
 				<!-- Infrastructure labels -->
 				<SymbolLayer
 					id="oim-power-line-label-low"
@@ -395,6 +455,52 @@
 					}}
 					paint={textPaint}
 				/>
+
+				<!-- Wide transparent hit-target for hovering and clicking linear interconnectors. -->
+				<LineLayer
+					id="interconnectors-hit"
+					beforeId="stations-dots"
+					sourceLayer="power_line"
+					filter={icFilter}
+					layout={{ visibility: icVisibility, 'line-join': 'round', 'line-cap': 'round' }}
+					paint={{
+						'line-color': '#000000',
+						'line-width': interconnectorHitWidth,
+						'line-opacity': 0
+					}}
+					onmousemove={(e) => {
+						if (
+							e.target.getLayer('stations-dots') &&
+							e.target.queryRenderedFeatures(e.point, { layers: ['stations-dots'] }).length > 0
+						) {
+							return;
+						}
+						const code = e.features?.[0]?.properties?.interconnector as string | undefined;
+						const st = code ? interconnectorByCode.get(code) : undefined;
+						if (!st) return;
+						hovered = {
+							lnglat: [e.lngLat.lng, e.lngLat.lat],
+							station: st.station,
+							name: st.name ?? '',
+							fuel: st.fuel_type,
+							bmus: st.bmus,
+							isLine: true
+						};
+					}}
+					onmouseleave={() => {
+						if (hovered?.isLine) hovered = null;
+					}}
+					onclick={(e) => {
+						if (
+							e.target.getLayer('stations-dots') &&
+							e.target.queryRenderedFeatures(e.point, { layers: ['stations-dots'] }).length > 0
+						) {
+							return;
+						}
+						const code = e.features?.[0]?.properties?.interconnector as string | undefined;
+						if (code && interconnectorByCode.has(code)) onselect?.(code);
+					}}
+				/>
 			</VectorTileSource>
 		{/if}
 
@@ -414,9 +520,11 @@
 					if (!f) return;
 					const p = f.properties as { station: string; name: string; fuel: string; bmus: number };
 					const [lng, lat] = (f.geometry as Point).coordinates;
-					hovered = { lnglat: [lng, lat], ...p };
+					hovered = { lnglat: [lng, lat], ...p, isLine: false };
 				}}
-				onmouseleave={() => (hovered = null)}
+				onmouseleave={() => {
+					if (hovered && !hovered.isLine) hovered = null;
+				}}
 				onclick={(e) => {
 					const s = e.features?.[0]?.properties?.station;
 					if (s) onselect?.(s);
@@ -471,7 +579,11 @@
 	>
 		{#each groupsPresent as g (g.id)}
 			<li class="flex items-center gap-1.5">
-				<span class="size-2 rounded-full" style="background:{g.color[mode]}"></span>{g.label}
+				{#if g.id === 'int'}
+					<span class="h-1 w-3.5 rounded-full" style="background:{g.color[mode]}"></span>{g.label}
+				{:else}
+					<span class="size-2 rounded-full" style="background:{g.color[mode]}"></span>{g.label}
+				{/if}
 			</li>
 		{/each}
 	</ul>

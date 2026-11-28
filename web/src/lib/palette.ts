@@ -57,7 +57,17 @@ const FUEL_LABELS: Record<string, string> = {
 	OTHER: 'Other',
 	PS: 'Pumped storage',
 	WIND: 'Wind',
-	UNKNOWN: 'Unknown'
+	UNKNOWN: 'Unknown',
+	INTFR: 'Interconnector: IFA (France)',
+	INTIFA2: 'Interconnector: IFA2 (France)',
+	INTELEC: 'Interconnector: ElecLink (France)',
+	INTNED: 'Interconnector: BritNed (Netherlands)',
+	INTNEM: 'Interconnector: Nemo Link (Belgium)',
+	INTIRL: 'Interconnector: Moyle (N. Ireland)',
+	INTEW: 'Interconnector: East–West (Ireland)',
+	INTGRNL: 'Interconnector: Greenlink (Ireland)',
+	INTNSL: 'Interconnector: North Sea Link (Norway)',
+	INTVKL: 'Interconnector: Viking Link (Denmark)'
 };
 
 export function fuelLabel(fuel: string): string {

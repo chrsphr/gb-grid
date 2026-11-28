@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
 import {
+	INTERCONNECTOR_CODES,
 	OIM_FONT,
 	POWER_PMTILES_PATH,
 	POWER_PMTILES_URL,
 	VOLTAGE_LEGEND,
 	VOLTAGE_SCALE,
+	interconnectorCasingColor,
+	interconnectorCasingOpacity,
+	interconnectorCasingWidth,
+	interconnectorFilter,
+	interconnectorHitWidth,
+	interconnectorLineWidth,
 	labelPaint,
 	lineLabelFilter,
 	lineLabelLowZoomFilter,
@@ -207,6 +214,67 @@ describe('openinframap style helpers', () => {
 
 			const errors = validateStyleMin(style as never);
 			expect(errors).toEqual([]);
+		}
+	});
+
+	it('passes MapLibre style-spec validation for linear interconnector layers across states', () => {
+		expect(INTERCONNECTOR_CODES.size).toBe(10);
+		const states: { visible: string[]; selected: string[]; hovered: string | null }[] = [
+			{ visible: [], selected: [], hovered: null },
+			{ visible: ['INTFR', 'INTVKL'], selected: [], hovered: null },
+			{ visible: ['INTFR', 'INTVKL'], selected: ['INTVKL'], hovered: 'INTFR' },
+			{ visible: [...INTERCONNECTOR_CODES], selected: ['SGRWO'], hovered: null }
+		];
+
+		for (const mode of ['light', 'dark'] as const) {
+			for (const st of states) {
+				const style = {
+					version: 8,
+					sources: {
+						'oim-power': { type: 'vector', url: POWER_PMTILES_URL }
+					},
+					layers: [
+						{
+							id: 'interconnectors-casing',
+							type: 'line',
+							source: 'oim-power',
+							'source-layer': 'power_line',
+							filter: interconnectorFilter(st.visible),
+							paint: {
+								'line-color': interconnectorCasingColor(st.selected, st.hovered, mode),
+								'line-width': interconnectorCasingWidth(st.selected, st.hovered),
+								'line-opacity': interconnectorCasingOpacity(st.selected, st.hovered)
+							}
+						},
+						{
+							id: 'interconnectors-line',
+							type: 'line',
+							source: 'oim-power',
+							'source-layer': 'power_line',
+							filter: interconnectorFilter(st.visible),
+							paint: {
+								'line-color': '#e87ba4',
+								'line-width': interconnectorLineWidth(st.selected, st.hovered),
+								'line-opacity': 0.95
+							}
+						},
+						{
+							id: 'interconnectors-hit',
+							type: 'line',
+							source: 'oim-power',
+							'source-layer': 'power_line',
+							filter: interconnectorFilter(st.visible),
+							paint: {
+								'line-color': '#000000',
+								'line-width': interconnectorHitWidth,
+								'line-opacity': 0
+							}
+						}
+					]
+				};
+				const errors = validateStyleMin(style as never);
+				expect(errors).toEqual([]);
+			}
 		}
 	});
 });

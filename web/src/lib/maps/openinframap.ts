@@ -41,7 +41,21 @@ import {
 	type FilterSpecification
 } from 'maplibre-gl';
 import { Protocol } from 'pmtiles';
-import type { Mode } from '#lib/palette.js';
+import { CHROME, type Mode } from '#lib/palette.js';
+
+/** Canonical BMRS interconnector station codes tagged on `power_line` features in `power.pmtiles`. */
+export const INTERCONNECTOR_CODES: ReadonlySet<string> = new Set([
+	'INTFR',
+	'INTIFA2',
+	'INTELEC',
+	'INTNED',
+	'INTNEM',
+	'INTIRL',
+	'INTEW',
+	'INTGRNL',
+	'INTNSL',
+	'INTVKL'
+]);
 
 export const POWER_PMTILES_PATH = '/tiles/power.pmtiles';
 export const POWER_PMTILES_URL = `pmtiles://${POWER_PMTILES_PATH}`;
@@ -392,4 +406,90 @@ export const plantLabelText: ExpressionSpecification = [
 	['all', ['!=', localName, ''], ['>', output, 1]],
 	['concat', localName, '\n', ['to-string', ['round', output]], ' MW'],
 	localName
+];
+
+// --- Selectable interconnector BMU linear layers -----------------------------
+
+/** Match `power_line` features tagged with one of the visible interconnector station codes. */
+export function interconnectorFilter(codes: string[]): FilterSpecification {
+	if (codes.length === 0) return ['==', ['literal', 1], 0];
+	return ['in', ['get', 'interconnector'], ['literal', codes]];
+}
+
+function isSelectedIc(selected: string[]): ExpressionSpecification {
+	const matching = selected.filter((s) => INTERCONNECTOR_CODES.has(s));
+	if (matching.length === 0) return ['literal', false];
+	return ['in', ['get', 'interconnector'], ['literal', matching]];
+}
+
+function isHoveredIc(hovered: string | null): ExpressionSpecification {
+	if (!hovered || !INTERCONNECTOR_CODES.has(hovered)) return ['literal', false];
+	return ['==', ['get', 'interconnector'], hovered];
+}
+
+export function interconnectorLineWidth(
+	selected: string[],
+	hovered: string | null
+): ExpressionSpecification {
+	const sel = isSelectedIc(selected);
+	const hov = isHoveredIc(hovered);
+	return [
+		'interpolate',
+		['linear'],
+		['zoom'],
+		4,
+		['case', sel, 4.0, hov, 3.4, 2.4],
+		8,
+		['case', sel, 5.4, hov, 4.8, 3.4],
+		13,
+		['case', sel, 6.8, hov, 6.0, 4.5]
+	];
+}
+
+export function interconnectorCasingWidth(
+	selected: string[],
+	hovered: string | null
+): ExpressionSpecification {
+	const sel = isSelectedIc(selected);
+	const hov = isHoveredIc(hovered);
+	return [
+		'interpolate',
+		['linear'],
+		['zoom'],
+		4,
+		['case', sel, 7.6, hov, 6.2, 4.4],
+		8,
+		['case', sel, 9.8, hov, 8.2, 5.8],
+		13,
+		['case', sel, 11.8, hov, 10.0, 7.2]
+	];
+}
+
+export function interconnectorCasingColor(
+	selected: string[],
+	hovered: string | null,
+	mode: Mode
+): DataDrivenPropertyValueSpecification<string> {
+	const sel = isSelectedIc(selected);
+	const hov = isHoveredIc(hovered);
+	return ['case', sel, CHROME[mode].ink, hov, CHROME[mode].ink, CHROME[mode].surface];
+}
+
+export function interconnectorCasingOpacity(
+	selected: string[],
+	hovered: string | null
+): ExpressionSpecification {
+	const sel = isSelectedIc(selected);
+	const hov = isHoveredIc(hovered);
+	return ['case', sel, 0.95, hov, 0.55, 0.9];
+}
+
+export const interconnectorHitWidth: ExpressionSpecification = [
+	'interpolate',
+	['linear'],
+	['zoom'],
+	4,
+	14,
+	12,
+	18
 ];

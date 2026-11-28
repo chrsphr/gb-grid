@@ -95,11 +95,27 @@
 		const d = seriesQ.data;
 		if (!d) return null;
 		const { rows, b1610, r } = d;
-		const bmus = [...new Set(rows.map((x) => x.bmu))].sort((a, b) =>
+		const peakByBmu = new Map<string, number>();
+		for (const row of rows) {
+			const v = Math.abs(row.boa_level_mw ?? 0);
+			if (v > (peakByBmu.get(row.bmu) ?? -1)) peakByBmu.set(row.bmu, v);
+		}
+		const bmus = [...peakByBmu.keys()].sort((a, b) =>
 			a.localeCompare(b, undefined, { numeric: true })
 		);
-		// Eight categorical slots; any further BMUs share one "Other" band.
-		const shown = bmus.slice(0, bmus.length > 8 ? 7 : 8);
+		// Eight categorical slots; when a station has more (e.g. interconnectors),
+		// show the seven most active BMUs by peak |MW| and fold the rest into "Other".
+		const shown =
+			bmus.length > 8
+				? [...bmus]
+						.sort(
+							(a, b) =>
+								(peakByBmu.get(b) ?? 0) - (peakByBmu.get(a) ?? 0) ||
+								a.localeCompare(b, undefined, { numeric: true })
+						)
+						.slice(0, 7)
+						.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+				: bmus;
 		const perBmu = new Map<string, Pt[]>();
 		for (const b of shown) perBmu.set(b, []);
 		const other = new Map<number, number>();
@@ -179,13 +195,26 @@
 			tooltip: { ...base(mode).tooltip, ...axisTooltip(mode, 'MW', { hideZero: true }) },
 			xAxis: timeAxis(mode, s?.r.start.getTime(), s?.r.end.getTime()),
 			yAxis: valueAxis(mode, 'MW'),
-			series: (s?.bmuSeries ?? []).map((b, i) => {
+			series: (s?.bmuSeries ?? []).flatMap((b, i) => {
 				const color = (i < 8 ? CATEGORICAL[i][mode] : c.muted) as string;
-				return {
+				// Split any series that crosses zero (e.g. "Other N BMUs" on an
+				// interconnector) so samesign stacking draws imports above 0 and
+				// exports below 0 without spikes.
+				const hasPos = b.data.some(([, v]) => (v ?? 0) > 0);
+				const hasNeg = b.data.some(([, v]) => (v ?? 0) < 0);
+				const parts: Pt[][] =
+					hasPos && hasNeg
+						? [
+								b.data.map(([t, v]) => [t, v !== null && v > 0 ? v : 0]),
+								b.data.map(([t, v]) => [t, v !== null && v < 0 ? v : null])
+							]
+						: [b.data];
+				return parts.map((data) => ({
 					name: b.name,
 					type: 'line',
 					stack: 'bmu',
-					data: b.data,
+					stackStrategy: 'samesign',
+					data,
 					showSymbol: false,
 					color,
 					// A hairline of surface colour on each band's top edge separates
@@ -193,7 +222,7 @@
 					lineStyle: { width: 1, color: c.surface },
 					areaStyle: { color, opacity: 0.9 },
 					emphasis: { disabled: true }
-				};
+				}));
 			})
 		};
 	});

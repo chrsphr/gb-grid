@@ -141,6 +141,27 @@ async fn test_api_schema() {
     let fuels = conn.query("SELECT fuel_type FROM api.fuel_types()", &[]).await.unwrap();
     assert!(fuels.iter().any(|r| r.get::<_, String>(0) == "WIND"));
 
+    // Interconnector BMUs group into the 10 canonical stations with clean names
+    // and matching INT* fuel types (migration 0017).
+    let ic_rows = conn
+        .query(
+            "SELECT station, name, fuel_type, bmus FROM api.stations() \
+             WHERE fuel_type LIKE 'INT%' ORDER BY station",
+            &[],
+        )
+        .await
+        .expect("interconnector stations");
+    assert_eq!(ic_rows.len(), 10, "expected 10 grouped interconnector stations");
+    for r in &ic_rows {
+        let st: String = r.get(0);
+        let name: Option<String> = r.get(1);
+        let fuel: String = r.get(2);
+        let bmus: i32 = r.get(3);
+        assert_eq!(st, fuel, "interconnector station should match fuel_type");
+        assert!(name.as_deref().is_some_and(|n| !n.is_empty()), "missing name for {st}");
+        assert!(bmus > 0, "expected BMUs for {st}");
+    }
+
     // --- dispatch series: the api wrapper equals the Grafana panel query -------
     for step in ["5 minutes", "1 hour", "1 day"] {
         let api = scalar(
