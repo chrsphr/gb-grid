@@ -147,13 +147,13 @@
 		</div>
 	</div>
 
-	<div class="grid gap-4 xl:grid-cols-[minmax(280px,22rem)_1fr]">
-		<aside class="flex flex-col gap-2">
+	<div class="grid gap-4 lg:grid-cols-2">
+		<aside class="flex min-w-0 flex-col gap-2">
 			<StationMap
 				stations={mapStations}
 				selected={stations}
 				onselect={toggleStation}
-				class="h-96 xl:h-[36rem]"
+				class="h-[50vh] min-h-72"
 			/>
 			<p class="text-xs text-muted-foreground">
 				Click stations to add them to the selection, or click again to remove them. The map shows
