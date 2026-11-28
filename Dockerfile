@@ -1,8 +1,7 @@
 # Application image for the gb-grid ingester / CLI.
 #
-# Only *our* code goes in here. Postgres (TimescaleDB) and Grafana are pulled as
-# upstream images by docker-compose at run time, so nothing in this repo
-# redistributes them.
+# Only *our* code goes in here. Postgres (TimescaleDB) is pulled as an upstream
+# image by docker-compose at run time, so nothing in this repo redistributes it.
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

@@ -32,15 +32,13 @@ there's a dev shell layered on the same services.
 ## Quick start
 
 The whole stack runs through `docker compose`: Postgres (TimescaleDB), the
-ingester, the web UI with its read API (PostgREST), and the original Grafana
-dashboards, kept until the web UI is signed off.
+ingester, and the web UI with its read API (PostgREST).
 
 ```bash
 docker compose up -d --build          # or: just docker-up
 docker compose run --rm app gb-grid backfill --from 2026-04-01 --to 2026-05-01
 docker compose run --rm app gb-grid materialize-dispatch --from 2026-04-01 --to 2026-05-01
 open http://localhost:8080            # the web UI
-open http://localhost:3000            # Grafana — anonymous Editor; admin/admin to log in
 ```
 
 `materialize-dispatch` builds the per-BMU dispatch series the dispatch
@@ -57,16 +55,15 @@ migrations then runs the always-on ingester; one-off CLI commands run as
 > maintained ingester is the Rust binary `gb-grid-ingest` (see [CLI](#cli)), and
 > that is what the NixOS deployment runs.
 
-> The TimescaleDB and Grafana images are pulled from their official registries
-> at run time — this repo only ships its own app image and config, so it
-> doesn't redistribute either of them.
+> The TimescaleDB image is pulled from its official registry at run time — this
+> repo only ships its own app image and config, so it doesn't redistribute it.
 
 ## Developing (Nix)
 
 `nix develop` is a thin toolchain shell (cargo/rustc, Python + uv for migrations
 and the golden tests, ruff, just, psql client)
 layered on top of the **same** Docker services — it is not a second way to run
-the stack. Entering it runs `docker compose up -d db postgrest grafana`, syncs `.venv`,
+the stack. Entering it runs `docker compose up -d db postgrest`, syncs `.venv`,
 and applies migrations, with `GB_GRID_DATABASE_URL` and the `PG*` vars pointed at
 the compose Postgres (`127.0.0.1:5433`, user/password `gb_grid`/`gbgrid`). So
 `psql`, `pg_dump`, GUI clients, the test suite, and the CLI all run natively
@@ -270,10 +267,6 @@ is the 24-hour average, and the red line is the limit.
   <img alt="Constraints view: small multiples of boundary flows against limits" src="docs/images/web/constraints-light.png">
 </picture>
 
-The original Grafana dashboards are still provisioned on
-<http://localhost:3000> so you can compare the two. They'll be removed once the
-web UI is signed off.
-
 Backfill, then materialize, then open the web UI:
 
 ```bash
@@ -310,7 +303,7 @@ web UI's `api` schema from scratch, so edit it in place.
 
 ## Deployment
 
-`nixosModules.default` runs Postgres + TimescaleDB, Grafana and the ingester.
+`nixosModules.default` runs Postgres + TimescaleDB, the ingester and the web UI.
 - **Ingester:** pass the Rust ingester as `specialArgs.gb-grid-ingest-pkg` (from
   `packages.gb-grid-ingest`) and the module runs it for the scheduler and the
   constraints timer. Without it, the module falls back to the deprecated Python
