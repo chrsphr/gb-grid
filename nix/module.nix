@@ -124,6 +124,11 @@ in {
       settings = {
         shared_preload_libraries = "timescaledb";
         "timescaledb.telemetry_level" = "off";
+        # Queries that can't exclude chunks at plan time (now()-relative windows,
+        # the materializer's open-ended boalf/pn/mels lookups) lock every chunk and
+        # its indexes. bmu_dispatch uses 1-day chunks, so multi-year history needs far
+        # more than the default 64 (64 x 100 connections ran out at ~2,000 chunks).
+        max_locks_per_transaction = 1024;
       };
       ensureDatabases = [ dbName ];
       ensureUsers = [{
