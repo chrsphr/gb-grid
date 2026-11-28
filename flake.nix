@@ -62,11 +62,19 @@
           version = "0.1.0";
           src = ./web;
           nodejs = pkgs.nodejs_22;
-          npmDepsHash = "sha256-hEw1SWs39yjJ63IA1J/wXBY4f4MqI7Lmya9vfJiIXQw=";
+          npmDepsHash = "sha256-IbL8j82hsGvFtH+d2YjCG2sD1RdCpfHigFmrmgRp42Q=";
           installPhase = ''
             runHook preInstall
             cp -r build $out
             runHook postInstall
+          '';
+        };
+
+        gb-grid-power-tiles = pkgs.writeShellApplication {
+          name = "gb-grid-power-tiles";
+          runtimeInputs = with pkgs; [ python3 curl osmium-tool tippecanoe ];
+          text = ''
+            exec python3 ${./tools/tiles/build_power_tiles.py} "$@"
           '';
         };
       in {
@@ -75,6 +83,7 @@
         packages.ingester = gb-grid-ingest;
         packages.gb-grid-ingest = gb-grid-ingest;
         packages.gb-grid-web = gb-grid-web;
+        packages.gb-grid-power-tiles = gb-grid-power-tiles;
 
         # Toolchain-only dev shell. The services (Postgres + PostgREST) come from
         # docker-compose — the single source of truth shared with non-Nix users
@@ -90,6 +99,8 @@
             cargo
             rustc
             nodejs_22   # web UI (web/): npm run dev / build / check
+            osmium-tool # power map PMTiles builder (tools/tiles/build_power_tiles.py)
+            tippecanoe
             stdenv.cc.cc.lib   # libstdc++.so.6 for prebuilt wheels (pyzmq, etc.)
             zlib
           ];

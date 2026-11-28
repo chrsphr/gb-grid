@@ -51,3 +51,6 @@ web-dev:
 
 web-check:
     cd web && npm run check && npm test
+
+build-tiles:
+    python3 tools/tiles/build_power_tiles.py

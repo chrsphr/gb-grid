@@ -258,7 +258,7 @@
 		/>
 	</div>
 
-	<div class="grid gap-4 lg:grid-cols-[minmax(300px,25rem)_1fr]">
+	<div class="grid gap-4 lg:grid-cols-2">
 		<aside class="flex min-w-0 flex-col gap-4">
 			<header class="rounded-md border bg-card px-4 py-3">
 				<div class="flex min-w-0 items-baseline gap-3">
@@ -288,7 +288,7 @@
 				stations={stationsQ.data ?? []}
 				selected={station ? [station] : []}
 				onselect={(s) => setParams({ station: s })}
-				class="h-80 lg:h-96"
+				class="h-[50vh] min-h-72"
 			/>
 
 			<Ledger totals={totalsQ.data} loading={totalsQ.isPending} {mode} />
