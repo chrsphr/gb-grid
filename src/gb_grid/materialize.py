@@ -1,7 +1,7 @@
 """Materialize per-minute BMU dispatch series into ``bmu_dispatch``.
 
 Wraps :func:`gb_grid.analytics.bmu_dispatch` for any BMU with PN activity in
-the requested window, then upserts the rows. This is what Grafana queries —
+the requested window, then upserts the rows. This is what the web UI queries —
 the heavy pandas work happens here, not at dashboard render time.
 """
 

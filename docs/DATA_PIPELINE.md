@@ -201,9 +201,6 @@ and every function is defined in `src/gb_grid/migrations/post-apply.api.sql`.
 | Annual | `fuel_types()`, `stations()`, `daily_calendar()` | `mels`, `bmu_dispatch_daily`, `bmu` |
 | Constraints | `constraint_groups()`, `constraint_series()` | `constraints` |
 
-The Grafana dashboards in `grafana/dashboards/` still read the same tables
-directly. They'll be removed once the web UI is signed off.
-
 ## 7. Compression & retention
 
 Migration 0009 enables columnar compression on the large hypertables with a policy

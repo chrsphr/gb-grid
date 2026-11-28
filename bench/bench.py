@@ -26,7 +26,7 @@ import psycopg
 
 RESULTS_DIR = Path(__file__).parent / "results"
 
-# Dashboard queries lifted verbatim from grafana/dashboards/*.json, with the
+# Dashboard queries lifted verbatim from the Grafana dashboards (removed; see git history), with the
 # Grafana macros ($__timeFrom/$__timeTo/$station/$constraint_group) replaced by
 # psycopg params. Names mirror the panels they back.
 READS: dict[str, str] = {

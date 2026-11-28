@@ -11,7 +11,6 @@ let
   dbName = "gb_grid";
   dbUser = "gb_grid";
   appHome = "/var/lib/gb-grid";
-  dashboardsDir = ./../grafana/dashboards;
 
   # The Rust ingester (pass via specialArgs `gb-grid-ingest-pkg`) replaces the
   # Python scheduler/ingest side; migrations still run through the Python
@@ -65,19 +64,17 @@ let
     exit 1
   '';
 in {
+  # Grafana was replaced by the web UI. Setting these now fails evaluation
+  # with a message instead of being silently ignored.
+  imports = [
+    (lib.mkRemovedOptionModule [ "services" "gb-grid" "grafanaPort" ]
+      "Grafana was replaced by the web UI: remove this option (the web UI is services.gb-grid.web).")
+    (lib.mkRemovedOptionModule [ "services" "gb-grid" "openGrafanaFirewall" ]
+      "Grafana was replaced by the web UI: remove this option (the web UI is services.gb-grid.web).")
+  ];
+
   options.services.gb-grid = {
-    enable = lib.mkEnableOption "GB-grid ingester, Postgres, and Grafana";
-
-    grafanaPort = lib.mkOption {
-      type = lib.types.port;
-      default = 3000;
-    };
-
-    openGrafanaFirewall = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Open the Grafana port in the host firewall.";
-    };
+    enable = lib.mkEnableOption "GB-grid ingester, Postgres, and the web UI";
 
     web = {
       enable = lib.mkOption {
@@ -137,56 +134,6 @@ in {
         ensureClauses.createrole = lib.mkIf cfg.web.enable true;
       }];
     };
-
-    services.grafana = {
-      enable = true;
-      settings = {
-        server = {
-          http_addr = "0.0.0.0";
-          http_port = cfg.grafanaPort;
-        };
-        "auth.anonymous" = {
-          enabled = true;
-          org_role = "Editor";
-        };
-        security.allow_embedding = true;
-        analytics = {
-          reporting_enabled = false;
-          check_for_updates = false;
-        };
-        security.secret_key = "SW2YcwTIb9zpOOhoPsMm";
-      };
-      provision = {
-        enable = true;
-        datasources.settings.datasources = [{
-          name = "gb-grid";
-          uid = "gbgrid";
-          type = "postgres";
-          access = "proxy";
-          url = "127.0.0.1:5432";
-          user = dbUser;
-          isDefault = true;
-          jsonData = {
-            database = dbName;
-            sslmode = "disable";
-            postgresVersion = 1600;
-            timescaledb = true;
-          };
-        }];
-        dashboards.settings.providers = [{
-          name = "gb-grid";
-          orgId = 1;
-          folder = "";
-          type = "file";
-          disableDeletion = false;
-          updateIntervalSeconds = 30;
-          options.path = dashboardsDir;
-        }];
-      };
-    };
-
-    networking.firewall.allowedTCPPorts =
-      lib.optional cfg.openGrafanaFirewall cfg.grafanaPort;
 
     systemd.services.gb-grid = {
       description = "GB grid BMRS ingester";
