@@ -648,15 +648,23 @@ def require_tool(name: str) -> str:
 
 
 def download_pbf(url: str, dest: Path) -> bool:
-    """Download ``url`` to ``dest`` using ``If-Modified-Since``. Returns True if updated."""
+    """Download ``url`` to ``dest`` atomically using ``If-Modified-Since``.
+
+    Writes to a sibling temp file and renames into place only after ``curl``
+    completes cleanly, so an interrupted download can never leave a truncated
+    file at ``dest`` with a fresh mtime that causes subsequent ``-z`` requests
+    to receive ``304 Not Modified``. Returns True if ``dest`` was updated.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    had_file = dest.exists()
-    prev_mtime = dest.stat().st_mtime if had_file else None
-    prev_size = dest.stat().st_size if had_file else None
+    for stale in dest.parent.glob(f".{dest.name}.tmp.*"):
+        stale.unlink(missing_ok=True)
+
+    had_file = dest.exists() and dest.stat().st_size > 0
+    tmp_dest = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
 
     cmd = [
         require_tool("curl"),
-        "-fsSL",
+        "-fsSLR",
         "--retry",
         "3",
         "--retry-delay",
@@ -664,19 +672,28 @@ def download_pbf(url: str, dest: Path) -> bool:
         "-H",
         "User-Agent: gb-grid-power-tiles/1.0",
         "-o",
-        str(dest),
+        str(tmp_dest),
+        "-w",
+        "%{http_code}",
     ]
     if had_file:
         cmd.extend(["-z", str(dest)])
     cmd.append(url)
 
     print(f"[power-tiles] fetching {url} -> {dest}", flush=True)
-    subprocess.run(cmd, check=True)
-
-    if not had_file:
+    try:
+        res = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True)
+        status = res.stdout.strip()
+        if status == "304" and had_file:
+            return False
+        if not tmp_dest.exists() or tmp_dest.stat().st_size == 0:
+            raise RuntimeError(
+                f"curl succeeded (HTTP {status or 'unknown'}) without writing {tmp_dest}"
+            )
+        os.replace(tmp_dest, dest)
         return True
-    stat = dest.stat()
-    return stat.st_mtime != prev_mtime or stat.st_size != prev_size
+    finally:
+        tmp_dest.unlink(missing_ok=True)
 
 
 def build_overpass_eez_query(

@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
+import threading
+from email.utils import formatdate, parsedate_to_datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import pytest
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "tiles" / "build_power_tiles.py"
 _SPEC = importlib.util.spec_from_file_location("build_power_tiles", _SCRIPT)
@@ -205,3 +211,85 @@ def test_build_overpass_eez_query_and_dedup_key():
     }
     assert mod._osm_dedup_key(feat_poly) == mod._osm_dedup_key(feat_same)
     assert mod._osm_dedup_key(feat_poly) != mod._osm_dedup_key(feat_line)
+
+
+def test_download_pbf_atomic_and_handles_304_and_failures(tmp_path: Path):
+    state = {
+        "body": b"fake-pbf-v1",
+        "mtime": 1_700_000_000,
+        "fail": False,
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+        def do_GET(self) -> None:
+            if state["fail"]:
+                # Write truncated body then abort so curl exits non-zero.
+                self.send_response(200)
+                self.send_header("Content-Length", "10000")
+                self.end_headers()
+                self.wfile.write(b"partial-bytes")
+                self.wfile.flush()
+                return
+
+            ims = self.headers.get("If-Modified-Since")
+            if ims is not None:
+                ims_ts = int(parsedate_to_datetime(ims).timestamp())
+                if state["mtime"] <= ims_ts:
+                    self.send_response(304)
+                    self.end_headers()
+                    return
+
+            self.send_response(200)
+            self.send_header("Last-Modified", formatdate(state["mtime"], usegmt=True))
+            self.send_header("Content-Length", str(len(state["body"])))
+            self.end_headers()
+            self.wfile.write(state["body"])
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/uk.osm.pbf"
+        dest = tmp_path / "united-kingdom-latest.osm.pbf"
+        stale = tmp_path / ".united-kingdom-latest.osm.pbf.tmp.99999"
+        stale.write_bytes(b"leftover-from-sigkill")
+
+        # 1. Interrupted initial download must not leave a truncated file at dest.
+        state["fail"] = True
+        with pytest.raises(subprocess.CalledProcessError):
+            mod.download_pbf(url, dest)
+        assert not dest.exists()
+        assert not stale.exists()
+        assert list(tmp_path.glob(".*.tmp.*")) == []
+
+        # 2. Clean initial download writes dest and sets remote mtime.
+        state["fail"] = False
+        assert mod.download_pbf(url, dest) is True
+        assert dest.read_bytes() == b"fake-pbf-v1"
+        assert int(dest.stat().st_mtime) == state["mtime"]
+        assert list(tmp_path.glob(".*.tmp.*")) == []
+
+        # 3. Unchanged server returns 304 -> False, dest untouched.
+        assert mod.download_pbf(url, dest) is False
+        assert dest.read_bytes() == b"fake-pbf-v1"
+
+        # 4. Failed refresh must preserve the existing good cached file.
+        state["fail"] = True
+        with pytest.raises(subprocess.CalledProcessError):
+            mod.download_pbf(url, dest)
+        assert dest.read_bytes() == b"fake-pbf-v1"
+        assert list(tmp_path.glob(".*.tmp.*")) == []
+
+        # 5. Updated remote file replaces dest atomically.
+        state["fail"] = False
+        state["body"] = b"fake-pbf-v2-newer"
+        state["mtime"] = 1_700_086_400
+        assert mod.download_pbf(url, dest) is True
+        assert dest.read_bytes() == b"fake-pbf-v2-newer"
+        assert int(dest.stat().st_mtime) == state["mtime"]
+    finally:
+        server.shutdown()
+        server.server_close()
